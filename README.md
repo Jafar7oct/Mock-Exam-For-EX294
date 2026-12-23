@@ -1,99 +1,300 @@
-# EX294 practice lab
+# 🧪 EX294 Practice Lab
 
-Your mock exam as a running lab: one control node, five managed nodes, a content server, and a `grade` command. The nodes run Rocky Linux 9, the free rebuild of RHEL 9, because Red Hat's own container repositories do not include all the packages this exam needs.
+**Your own Ansible mock exam environment!**
 
-You need Docker with Compose v2, an x86_64 machine, about 10 GB of disk, 4 GB of free RAM and internet access. On Windows, use Docker Desktop with WSL2 and run the commands in WSL or PowerShell.
+Practice for the EX294 exam using a complete lab environment with:
 
-## 1. Build and start
+- 🖥️ 1 Control Node
+- 🖥️ 5 Managed Nodes
+- 🌐 1 Content Server
+- 📝 Exam questions and automatic grading
 
-    docker compose build
-    docker compose up -d
-    docker compose ps
+The lab uses **Rocky Linux 9**, a free RHEL-compatible distribution that provides the packages needed for this practice exam.
 
-All seven containers must show `Up`.
+---
 
-## 2. Check the lab once (recommended)
+## 📋 Requirements
 
-This solves the whole exam automatically and grades it. It proves that the lab works on your machine. Expected result: **300 / 300**.
+Make sure your computer has:
 
-    docker compose exec -u greg control lab-selftest
+- 🐳 Docker with Docker Compose v2
+- 💻 x86_64 architecture
+- 💾 At least 10 GB of free disk space
+- 🧠 At least 4 GB of free RAM
+- 🌍 Internet connection
 
-Then reset, so that you start with an empty exam:
+**Windows users:** Install Docker Desktop with WSL2. Run commands from WSL or PowerShell.
 
-    docker compose down
-    docker volume rm ex294_greg-home
-    docker compose up -d
+---
 
-## 3. Take the exam
+## 🚀 1. Build and Start the Lab
 
-Log in to control (password `redhat`):
+Open a terminal in the project directory and run:
 
-    ssh -p 2222 greg@localhost
+```bash
+docker compose build
+docker compose up -d
+docker compose ps
+```
 
-or, without SSH:
+✅ **Check:** All 7 containers should show `Up`.
 
-    docker compose exec -u greg control bash -l
+---
 
-| Command on control | What it does |
+## 🧪 2. Test the Lab (Recommended)
+
+Run the automatic test to make sure everything works:
+
+```bash
+docker compose exec -u greg control lab-selftest
+```
+
+The test will:
+- Run all exam tasks.
+- Check the lab environment.
+- Grade your results.
+
+🎯 **Expected score: 300 / 300**
+
+### 🔄 Reset the Lab
+
+After the test, reset the environment to start with a clean exam:
+
+```bash
+docker compose down
+docker volume rm ex294_greg-home
+docker compose up -d
+```
+
+---
+
+## 🎓 3. Start Your Exam
+
+Connect to the Control Node using one of these methods.
+
+### Option 1: SSH
+
+```bash
+ssh -p 2222 greg@localhost
+```
+
+🔑 Password: `redhat`
+
+### Option 2: Docker Terminal
+
+```bash
+docker compose exec -u greg control bash -l
+```
+
+### 🛠️ Useful Commands
+
+Run these commands on the Control Node:
+
+| Command | Description |
 |---|---|
-| `exam` | read the paper (`exam 9` shows only task 9) |
-| `exam start`, `exam time` | start the 4-hour clock, see the time left |
-| `grade` | grade everything, 300 points, pass mark 210 |
-| `grade 7 12` | grade only tasks 7 and 12 |
-| `grade --history` | your earlier scores |
+| `exam` | Display all exam questions |
+| `exam 9` | Display task 9 only |
+| `exam start` | Start the 4-hour timer |
+| `exam time` | Check remaining time |
+| `grade` | Grade all exam tasks |
+| `grade 7 12` | Grade tasks 7 and 12 |
+| `grade --history` | View previous scores |
 
-Reports are saved in `/home/greg/grades`. To grade task 9, `grade` runs your `lv.yml` one more time.
+### 📊 Exam Scoring
 
-## 4. The real test: fresh nodes
+- Total score: **300 points**
+- Passing score: **210 points**
+- Exam duration: **4 hours**
 
-Your playbooks should also work on clean machines. This replaces the five nodes and keeps your work on control.
+📁 Grading reports are saved in:
 
-On your computer:
+```text
+/home/greg/grades
+```
 
-    docker compose up -d --force-recreate --no-deps node1 node2 node3 node4 node5
+**Note:** Grading task 9 runs your `lv.yml` playbook again.
 
-On control:
+---
 
-    grade --run-all
+## 🔄 4. Test on Fresh Managed Nodes
 
-It runs all your playbooks in exam order, then grades the result.
+Your playbooks should work on clean machines, not just the original lab nodes.
 
-## Stop, continue, delete
+This step replaces all five Managed Nodes but keeps your work on the Control Node.
 
-| Goal | Command |
+### Step 1: On Your Computer
+
+```bash
+docker compose up -d --force-recreate --no-deps node1 node2 node3 node4 node5
+```
+
+### Step 2: On the Control Node
+
+```bash
+grade --run-all
+```
+
+This command will:
+
+1. Run all playbooks in exam order.
+2. Apply your configurations to the fresh nodes.
+3. Grade the results.
+
+✅ **This is your final test before exam day!**
+
+---
+
+## ⏹️ 5. Stop, Resume or Delete the Lab
+
+| Action | Command |
 |---|---|
-| Pause and keep everything | `docker compose stop`, later `docker compose start` |
-| New exam from zero | the three reset commands in step 2 |
-| Delete everything | `docker compose down -v --rmi local` |
+| ⏸️ Stop the lab | `docker compose stop` |
+| ▶️ Resume the lab | `docker compose start` |
+| 🔄 Reset the exam | Run the reset commands from Step 2 |
+| 🗑️ Delete everything | `docker compose down -v --rmi local` |
 
-`docker compose down` removes the packages you installed on control (task 1), but keeps `/home/greg`.
+**⚠️ Important:**
 
-## What is simulated
+`docker compose down` removes packages installed on the Control Node during task 1, but keeps `/home/greg`.
 
-| Part | In this lab | On the real exam |
+---
+
+## ⚙️ 6. What Is Simulated?
+
+Some features work differently in containers compared to real RHEL machines.
+
+| Feature | Practice Lab | Real Exam |
 |---|---|---|
-| LVM | The `lvs`, `vgs`, `lvcreate`... commands are stand-ins, because containers share one kernel. Modules, sizes, errors and exit codes behave like LVM. | real LVM |
-| SELinux | The mode and file labels are stored, not enforced. `grade` checks the label in task 12, because the real node would answer 403. | enforced |
-| Disks and BIOS facts | fixed values for vda, vdb and the BIOS version | real values |
-| `ansible-navigator` | the real program, without an execution-environment image, so `ansible-navigator images` and `podman login` are not available | runs in a container; you may need `podman login` first |
-| Collections and roles from `classroom` | `community.general` is the real 5.5.0. `redhat.insights` is built from its public source. `redhat.rhel_system_roles` contains only the `selinux` role. | Red Hat's packages |
+| 💽 LVM | Simulated commands (`lvs`, `vgs`, `lvcreate`). Modules, sizes, errors and exit codes behave like LVM. | Real LVM |
+| 🔐 SELinux | Modes and file labels are stored but not enforced. Task 12 grading checks the label. | Fully enforced |
+| 💿 Disks and BIOS | Fixed values for vda, vdb and BIOS version. | Real hardware values |
+| 📦 ansible-navigator | Real program, without an execution-environment image. `ansible-navigator images` and `podman login` are unavailable. | Runs inside a container; `podman login` may be required |
+| 🧩 Collections and Roles | `community.general` 5.5.0 is real. `redhat.insights` is built from public source. `redhat.rhel_system_roles` includes only the `selinux` role. | Red Hat packages |
 
-Run this lab only on your own computer. The nodes are privileged containers, and the SSH keys and passwords are public.
+### 🔒 Security Warning
 
-## Problems
+- Run this lab only on your own computer.
+- Containers run with privileged access.
+- SSH keys and passwords are public.
 
-**"Pool overlaps with other one on this address space"**: another Docker network uses 172.25.x.x. Find it with `docker network ls`, then remove the project that uses it, or run `docker network prune`.
+---
 
-**A node keeps restarting**: run `docker compose logs node1`. On Windows, run `wsl --update`, restart Docker Desktop, and try again.
+## 🛠️ 7. Troubleshooting
 
-**Package downloads are slow or fail**: use another Rocky mirror. Create a file `.env` next to `docker-compose.yml` with one line, then run `docker compose up -d`:
+### ❌ Docker Network Overlap
 
-    ROCKY_MIRROR=https://your-mirror/pub/rocky/9
+Error:
 
-**Port 2222 is in use**: change `127.0.0.1:2222:22` in `docker-compose.yml`.
+```text
+Pool overlaps with other one on this address space
+```
 
-**"kernel lacks nftables features" in the node logs**: this is not a problem. firewalld works and stores your rules, and grading is the same.
+Another Docker network is using the `172.25.x.x` address range.
 
-## Solutions
+Find existing networks:
 
-The reference answers are in the `solutions` folder. Do not open it before your first try.
+```bash
+docker network ls
+```
+
+Remove the conflicting project or clean up unused networks:
+
+```bash
+docker network prune
+```
+
+### 🔄 A Node Keeps Restarting
+
+Check the node logs:
+
+```bash
+docker compose logs node1
+```
+
+**Windows users:** Update WSL and restart Docker Desktop:
+
+```powershell
+wsl --update
+```
+
+### 🌐 Package Downloads Are Slow or Failing
+
+Try another Rocky Linux mirror.
+
+Create a `.env` file next to `docker-compose.yml`:
+
+```env
+ROCKY_MIRROR=https://your-mirror/pub/rocky/9
+```
+
+Then run:
+
+```bash
+docker compose up -d
+```
+
+Replace the example URL with a valid Rocky Linux mirror.
+
+### 🔌 Port 2222 Is Already in Use
+
+Open `docker-compose.yml` and change:
+
+```yaml
+127.0.0.1:2222:22
+```
+
+For example, use port `2223`:
+
+```yaml
+127.0.0.1:2223:22
+```
+
+Connect using:
+
+```bash
+ssh -p 2223 greg@localhost
+```
+
+### ⚠️ nftables Warning
+
+You may see this message in the node logs:
+
+```text
+kernel lacks nftables features
+```
+
+**No action is required.**
+
+This is expected in some container environments. `firewalld` still works and stores your rules. Grading works normally.
+
+---
+
+## 📚 8. Reference Solutions
+
+Reference answers are available in:
+
+```text
+solutions/
+```
+
+⚠️ **Exam tip:** Don't open the solutions before your first attempt!
+
+Try to solve the tasks yourself, check your score, and review the solutions afterward to understand your mistakes.
+
+---
+
+## 🎯 Final Checklist
+
+Before taking your mock exam, make sure:
+
+- [ ] Docker and Docker Compose are installed.
+- [ ] All 7 containers are running.
+- [ ] The self-test returns 300 / 300.
+- [ ] The lab has been reset.
+- [ ] You can connect to the Control Node.
+- [ ] You know how to use `exam` and `grade`.
+- [ ] Your playbooks work on fresh Managed Nodes.
+
+**🚀 Good luck with your EX294 preparation!**
+
+Practice, troubleshoot, and repeat until you can complete the exam confidently within 4 hours.
