@@ -1,3 +1,7 @@
+<img width="622" height="529" alt="image" src="https://github.com/user-attachments/assets/b5a2215d-1b86-421e-8775-3bb97b2e51ad" />
+
+
+
 # 🧪 EX294 Practice Lab
 
 **Your own Ansible mock exam environment!**
