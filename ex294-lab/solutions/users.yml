@@ -1,0 +1,42 @@
+---
+- name: Developers
+  hosts: dev,test
+  vars_files:
+    - locker.yml
+    - user_list.yml
+  tasks:
+    - name: Group devops
+      ansible.builtin.group:
+        name: devops
+        state: present
+
+    - name: Create developers
+      ansible.builtin.user:
+        name: "{{ item.name }}"
+        groups: devops
+        append: true
+        password: "{{ pw_developer | password_hash('sha512', 'lab' ~ item.name) }}"
+        password_expire_max: 30
+      loop: "{{ users }}"
+      when: item.job == 'developer'
+
+- name: Managers
+  hosts: prod
+  vars_files:
+    - locker.yml
+    - user_list.yml
+  tasks:
+    - name: Group opsmgr
+      ansible.builtin.group:
+        name: opsmgr
+        state: present
+
+    - name: Create managers
+      ansible.builtin.user:
+        name: "{{ item.name }}"
+        groups: opsmgr
+        append: true
+        password: "{{ pw_manager | password_hash('sha512', 'lab' ~ item.name) }}"
+        password_expire_max: 30
+      loop: "{{ users }}"
+      when: item.job == 'manager'

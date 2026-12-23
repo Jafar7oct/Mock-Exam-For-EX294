@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+"""getenforce, setenforce, sestatus, selinuxenabled and restorecon for the lab.
+
+Containers cannot run their own SELinux. The mode lives in /run/lab/selinux and
+labels are stored as normal security.selinux extended attributes."""
+import os, sys
+import lab_selinux as s
+
+name = os.path.basename(sys.argv[0]); args = sys.argv[1:]
+MODES = {1: "Enforcing", 0: "Permissive", -1: "Disabled"}
+
+if args[:1] == ["--boot"]:
+    s.boot()
+elif name == "getenforce":
+    print(MODES[s.runtime()])
+elif name == "selinuxenabled":
+    sys.exit(0 if s.runtime() >= 0 else 1)
+elif name == "setenforce":
+    want = {"1": 1, "0": 0, "enforcing": 1, "permissive": 0}.get(args[0].lower() if args else "")
+    if want is None:
+        sys.exit("usage:  setenforce [ Enforcing | Permissive | 1 | 0 ]")
+    if s.runtime() < 0:
+        sys.exit("setenforce: SELinux is disabled")
+    s.security_setenforce(want)
+elif name == "sestatus":
+    r = s.runtime()
+    if r < 0:
+        print("SELinux status:                 disabled")
+    else:
+        mode, pol = s.config()
+        print("SELinux status:                 enabled")
+        print("Loaded policy name:             %s" % pol)
+        print("Current mode:                   %s" % MODES[r].lower())
+        print("Mode from config file:          %s" % mode)
+elif name == "restorecon":
+    verbose = any(a.startswith("-") and "v" in a for a in args)
+    rec = any(a.startswith("-") and ("R" in a or "r" in a) for a in args)
+    for p in [a for a in args if not a.startswith("-")]:
+        todo = [p]
+        if rec and os.path.isdir(p):
+            for d, ds, fs in os.walk(p):
+                todo += [os.path.join(d, x) for x in ds + fs]
+        for f in todo:
+            new = s.default_label(f); old = s.getlabel(f)
+            if new.split(":")[2] != old.split(":")[2]:
+                s.setlabel(f, new)
+                if verbose:
+                    print("Relabeled %s from %s to %s" % (f, old, new))

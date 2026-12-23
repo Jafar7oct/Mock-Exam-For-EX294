@@ -1,0 +1,21 @@
+---
+- name: Configure yum repositories
+  hosts: all
+  tasks:
+    - name: EX294_BASE
+      ansible.builtin.yum_repository:
+        name: EX294_BASE
+        description: EX294 base software
+        baseurl: http://content/rhel9.0/x86_64/dvd/BaseOS
+        gpgcheck: true
+        gpgkey: http://content/rhel9.0/x86_64/dvd/RPM-GPG-KEY-redhat-release
+        enabled: true
+
+    - name: EX294_STREAM
+      ansible.builtin.yum_repository:
+        name: EX294_STREAM
+        description: EX294 stream software
+        baseurl: http://content/rhel9.0/x86_64/dvd/AppStream
+        gpgcheck: true
+        gpgkey: http://content/rhel9.0/x86_64/dvd/RPM-GPG-KEY-redhat-release
+        enabled: true

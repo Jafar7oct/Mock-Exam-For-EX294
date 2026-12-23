@@ -1,0 +1,16 @@
+[lab-baseos]
+name=Lab BaseOS
+baseurl=http://content/rhel9.0/x86_64/dvd/BaseOS
+gpgcheck=1
+gpgkey=http://content/rhel9.0/x86_64/dvd/RPM-GPG-KEY-redhat-release
+
+[lab-appstream]
+name=Lab AppStream
+baseurl=http://content/rhel9.0/x86_64/dvd/AppStream
+gpgcheck=1
+gpgkey=http://content/rhel9.0/x86_64/dvd/RPM-GPG-KEY-redhat-release
+
+[lab-aap]
+name=Lab Ansible Automation Platform tools
+baseurl=http://content/aap
+gpgcheck=0

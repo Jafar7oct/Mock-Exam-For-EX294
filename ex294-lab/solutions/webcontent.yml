@@ -1,0 +1,23 @@
+---
+- name: Web content directory
+  hosts: dev
+  tasks:
+    - name: Create /webdev
+      ansible.builtin.file:
+        path: /webdev
+        state: directory
+        group: webdev
+        mode: '2775'
+        setype: httpd_sys_content_t
+
+    - name: Create the link
+      ansible.builtin.file:
+        src: /webdev
+        dest: /var/www/html/webdev
+        state: link
+
+    - name: Create index.html
+      ansible.builtin.copy:
+        content: "Development\n"
+        dest: /webdev/index.html
+        setype: httpd_sys_content_t

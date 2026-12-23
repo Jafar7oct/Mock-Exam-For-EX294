@@ -1,0 +1,366 @@
+#!/usr/bin/python3
+"""File-backed stand-in for the LVM tools.
+
+All containers share one device-mapper, so five nodes cannot each own a real
+"research" volume group. This keeps VG/LV state per node, prints what LVM prints,
+returns the same exit codes, and gives each LV a file that mkfs and blkid accept."""
+import json, math, os, re, sys
+
+STATE = "/var/lib/lab-lvm/state.json"
+DATA = "/var/lib/lab-lvm/lv"
+UNIT = {"b": 1 / 1048576, "s": 512 / 1048576, "k": 1 / 1024, "m": 1, "g": 1024, "t": 1048576}
+VALUED = {"-n", "--name", "-L", "--size", "-l", "--extents", "-o", "--options", "--units", "--separator",
+          "-s", "--physicalextentsize", "-O", "--sort", "--reportformat", "-W", "-Z", "-y", "--activate",
+          "-S", "--select", "--config", "-i", "-I", "-t_", "--type", "-V", "--addtag", "--dataalignment"}
+
+
+def load():
+    try:
+        return json.load(open(STATE))
+    except OSError:
+        return {"pvs": {}, "vgs": {}}
+
+
+def save(s):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, "w") as f:
+        json.dump(s, f, indent=1)
+
+
+def die(msg, rc=5):
+    sys.stderr.write("".join("  %s\n" % m for m in msg.split("\n")))
+    sys.exit(rc)
+
+
+def link(vg, lv, on=True):
+    for p in ("/dev/%s/%s" % (vg, lv), "/dev/mapper/%s-%s" % (vg.replace("-", "--"), lv.replace("-", "--"))):
+        if os.path.islink(p):
+            os.unlink(p)
+        if on:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            os.symlink("%s/%s/%s" % (DATA, vg, lv), p)
+
+
+def used(v):
+    return sum(x["ext"] for x in v["lvs"].values())
+
+
+def boot():
+    gb = 0
+    for line in open("/run/lab/node.env"):
+        if line.startswith("VDB_GB="):
+            gb = int(line.split("=")[1])
+    s = load()
+    if gb and not os.path.exists(STATE):
+        s["pvs"]["/dev/vdb"] = {"vg": "research", "mb": gb * 1024}
+        s["vgs"]["research"] = {"pe": 4, "total": gb * 256 - 1, "lvs": {}}
+        save(s)
+    elif not os.path.exists(STATE):
+        save(s)
+    for d in s["pvs"]:
+        if not os.path.lexists(d):
+            open("/var/lib/lab-lvm/" + os.path.basename(d), "a").close()
+            os.symlink("/var/lib/lab-lvm/" + os.path.basename(d), d)
+    for vg, v in s["vgs"].items():
+        for lv in v["lvs"]:
+            link(vg, lv)
+
+
+def human(mb, units, nosuffix):
+    u = (units or "r")[0]
+    if u.lower() in "hr":
+        pre = ""
+        if mb < 1024:
+            return "%.2fm" % mb
+        val, suf = (mb / 1024, "g") if mb < 1048576 else (mb / 1048576, "t")
+        shown = round(val, 2)
+        if u == "r" and shown > val:
+            pre = "<"
+        return "%s%.2f%s" % (pre, val, suf)
+    val = mb / UNIT.get(u.lower(), 1)
+    txt = "%d" % val if u.lower() in "bs" else "%.2f" % val
+    return txt + ("" if nosuffix else u)
+
+
+HEAD = {"vg_name": "VG", "pv_count": "#PV", "lv_count": "#LV", "snap_count": "#SN", "vg_attr": "Attr",
+        "vg_size": "VSize", "vg_free": "VFree", "vg_extent_size": "Ext", "vg_extent_count": "#Ext",
+        "vg_free_count": "Free", "lv_name": "LV", "lv_attr": "Attr", "lv_size": "LSize", "pool_lv": "Pool",
+        "origin": "Origin", "data_percent": "Data%", "metadata_percent": "Meta%", "move_pv": "Move",
+        "mirror_log": "Log", "copy_percent": "Cpy%Sync", "convert_lv": "Convert", "pv_name": "PV",
+        "pv_fmt": "Fmt", "pv_attr": "Attr", "pv_size": "PSize", "pv_free": "PFree", "lv_path": "Path"}
+DEF = {"vgs": "vg_name,pv_count,lv_count,snap_count,vg_attr,vg_size,vg_free",
+       "lvs": "lv_name,vg_name,lv_attr,lv_size,pool_lv,origin,data_percent,metadata_percent,move_pv,mirror_log,copy_percent,convert_lv",
+       "pvs": "pv_name,vg_name,pv_fmt,pv_attr,pv_size,pv_free"}
+ALIAS = {"name": {"vgs": "vg_name", "lvs": "lv_name", "pvs": "pv_name"},
+         "size": {"vgs": "vg_size", "lvs": "lv_size", "pvs": "pv_size"},
+         "free": {"vgs": "vg_free", "lvs": "vg_free", "pvs": "pv_free"},
+         "attr": {"vgs": "vg_attr", "lvs": "lv_attr", "pvs": "pv_attr"},
+         "lsize": {"lvs": "lv_size"}, "vsize": {"vgs": "vg_size"}, "vfree": {"vgs": "vg_free"},
+         "vg": {k: "vg_name" for k in DEF}, "lv": {k: "lv_name" for k in DEF}, "pv": {k: "pv_name" for k in DEF},
+         "extent_size": {k: "vg_extent_size" for k in DEF}}
+
+
+def parse(argv):
+    opt, pos, i = {}, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a.startswith("--") and "=" in a:
+            k, v = a.split("=", 1)
+            opt[k] = v
+        elif a in VALUED and i + 1 < len(argv):
+            i += 1
+            opt[a] = argv[i]
+        elif re.match(r"^-[nLlosVaS].+", a) and not a.startswith("--") and a[:2] in VALUED:
+            opt[a[:2]] = a[2:]
+        elif a.startswith("-"):
+            opt[a] = True
+        else:
+            pos.append(a)
+        i += 1
+    return opt, pos
+
+
+def get(o, *names):
+    for n in names:
+        if n in o:
+            return o[n]
+    return None
+
+
+def report(cmd, argv):
+    # in the reporting tools -a means "all" and takes no value
+    o, pos = parse([a for a in argv if a not in ("-a", "--all")])
+    s = load()
+    sep, units, nosuf = get(o, "--separator"), get(o, "--units"), "--nosuffix" in o
+    fields = get(o, "-o", "--options") or DEF[cmd]
+    if fields.startswith("+"):
+        fields = DEF[cmd] + "," + fields[1:]
+    fields = [ALIAS.get(f, {}).get(cmd, f) for f in fields.split(",")]
+    H = lambda mb: human(mb, units, nosuf)
+    rows, rc, want = [], 0, [re.sub("^/dev/", "", p) if cmd != "pvs" else p for p in pos]
+
+    def vgrow(n):
+        v = s["vgs"][n]
+        return {"vg_name": n, "pv_count": sum(p["vg"] == n for p in s["pvs"].values()), "lv_count": len(v["lvs"]),
+                "snap_count": 0, "vg_attr": "wz--n-", "vg_size": H(v["total"] * v["pe"]),
+                "vg_free": H((v["total"] - used(v)) * v["pe"]), "vg_extent_size": H(v["pe"]),
+                "vg_extent_count": v["total"], "vg_free_count": v["total"] - used(v)}
+    for w in want:
+        if cmd != "pvs" and w.split("/")[0] not in s["vgs"]:
+            sys.stderr.write('  Volume group "%s" not found\n  Cannot process volume group %s\n' % (w.split("/")[0], w.split("/")[0]))
+            rc = 5
+        elif cmd == "lvs" and "/" in w and w.split("/")[1] not in s["vgs"][w.split("/")[0]]["lvs"]:
+            sys.stderr.write('  Failed to find logical volume "%s"\n' % w)
+            rc = 5
+        elif cmd == "pvs" and w not in s["pvs"]:
+            sys.stderr.write('  Failed to find physical volume "%s".\n' % w)
+            rc = 5
+    if cmd == "vgs":
+        rows = [vgrow(n) for n in s["vgs"] if not want or n in want]
+    elif cmd == "lvs":
+        for n, v in s["vgs"].items():
+            for l, d in v["lvs"].items():
+                if not want or n in want or "%s/%s" % (n, l) in want:
+                    r = vgrow(n)
+                    r.update(lv_name=l, lv_attr="-wi-a-----", lv_size=H(d["ext"] * v["pe"]), lv_path="/dev/%s/%s" % (n, l))
+                    rows.append(r)
+    else:
+        for p, d in s["pvs"].items():
+            if want and p not in want:
+                continue
+            r = {"pv_name": p, "vg_name": d["vg"], "pv_fmt": "lvm2", "pv_attr": "a--" if d["vg"] else "---"}
+            if d["vg"]:
+                v = s["vgs"][d["vg"]]
+                r.update(vgrow(d["vg"]), pv_size=H(v["total"] * v["pe"]), pv_free=H((v["total"] - used(v)) * v["pe"]))
+            else:
+                r.update(pv_size=H(d["mb"]), pv_free=H(d["mb"]))
+            rows.append(r)
+    if get(o, "--reportformat") == "json":
+        print(json.dumps({"report": [{cmd[:-1]: [{f: str(r.get(f, "")) for f in fields} for r in rows]}]}))
+        sys.exit(rc)
+    table = [[str(r.get(f, "")) for f in fields] for r in rows]
+    if table and "--noheadings" not in o:
+        table.insert(0, [HEAD.get(f, f) for f in fields])
+    if sep:
+        for t in table:
+            print("  " + sep.join(t))
+    elif table:
+        w = [max(len(t[i]) for t in table) for i in range(len(fields))]
+        for t in table:
+            print("  " + " ".join(c.rjust(w[i]) if "size" in fields[i] or "free" in fields[i] else c.ljust(w[i]) for i, c in enumerate(t)))
+    sys.exit(rc)
+
+
+def extents(o, v, cur=0):
+    """Requested size in extents, plus the sign used (+, - or empty)."""
+    size, ext = get(o, "-L", "--size"), get(o, "-l", "--extents")
+    raw = size or ext
+    if not raw:
+        die("Please specify either size or extents", 3)
+    sign = raw[0] if raw[0] in "+-" else ""
+    raw = raw.lstrip("+-")
+    if size:
+        m = re.fullmatch(r"([\d.]+)([bskmgtBSKMGT]?)(?:i?[bB])?", raw)
+        if not m:
+            die("Invalid argument for --size: %s\nError during parsing of command line." % size, 3)
+        n = math.ceil(float(m.group(1)) * UNIT[(m.group(2) or "m").lower()] / v["pe"] - 1e-9)
+    elif "%" in raw:
+        pct, of = raw.split("%")
+        base = {"FREE": v["total"] - used(v), "VG": v["total"], "PVS": v["total"]}.get(of.upper(), 0)
+        n = int(float(pct) * base / 100)
+        if of.upper() == "FREE" and not sign and cur:
+            n += cur
+    else:
+        n = int(raw)
+    if n < 1:
+        die("Unable to create new logical volume with no extents.")
+    return {"+": cur + n, "-": cur - n, "": n}[sign]
+
+
+def split(pos, o):
+    name, vg = get(o, "-n", "--name"), None
+    for p in pos:
+        p = re.sub("^/dev/", "", p)
+        if "/" in p:
+            vg, l = p.split("/", 1)
+            name = name or l
+            return vg, name
+    return (re.sub("^/dev/", "", pos[0]) if pos else None), name
+
+
+def need(s, vg, lv=None):
+    if vg not in s["vgs"]:
+        die('Volume group "%s" not found\nCannot process volume group %s' % (vg, vg))
+    if lv is not None and lv not in s["vgs"][vg]["lvs"]:
+        die('Failed to find logical volume "%s/%s"' % (vg, lv))
+    return s["vgs"][vg]
+
+
+def backing(vg, lv, mb):
+    p = "%s/%s/%s" % (DATA, vg, lv)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "ab") as f:
+        f.truncate(int(mb * 1048576))
+
+
+def main():
+    cmd, argv = os.path.basename(sys.argv[0]), sys.argv[1:]
+    if argv[:1] == ["--boot"]:
+        return boot()
+    if cmd == "lvm" and argv and argv[0] != "version":
+        cmd, argv = argv[0], argv[1:]
+    if cmd == "lvm" or "--version" in argv:
+        print("  LVM version:     2.03.28(2)-RHEL9 (2024-11-04)\n  Library version: 1.02.202-RHEL9 (2024-11-04)\n  Driver version:  4.48.0")
+        return
+    if os.getuid() != 0:
+        sys.stderr.write("  WARNING: Running as a non-root user. Functionality may be unavailable.\n")
+        die("/run/lock/lvm/P_global:aux: open failed: Permission denied")
+    if cmd in DEF:
+        return report(cmd, argv)
+    o, pos = parse(argv)
+    s, test = load(), "--test" in o or "-t" in o
+    if cmd == "lvcreate":
+        vg, lv = split(pos, o)
+        if not vg:
+            die("Please provide a volume group name", 3)
+        v = need(s, vg)
+        lv = lv or "lvol%d" % len(v["lvs"])
+        if lv in v["lvs"]:
+            die('Logical Volume "%s" already exists in volume group "%s"' % (lv, vg))
+        n, free = extents(o, v), v["total"] - used(v)
+        if n > free:
+            die('Volume group "%s" has insufficient free space (%d extents): %d required.' % (vg, free, n))
+        if not test:
+            v["lvs"][lv] = {"ext": n}
+            backing(vg, lv, n * v["pe"])
+            save(s)
+            link(vg, lv)
+        print('  Logical volume "%s" created.' % lv)
+    elif cmd in ("lvextend", "lvreduce", "lvresize"):
+        vg, lv = split(pos, o)
+        v = need(s, vg, lv)
+        cur = v["lvs"][lv]["ext"]
+        n = extents(o, v, cur)
+        if n == cur:
+            die("New size (%d extents) matches existing size (%d extents)." % (n, cur))
+        if cmd == "lvextend" and n < cur:
+            die("New size given (%d extents) not larger than existing size (%d extents)" % (n, cur))
+        if cmd == "lvreduce" and n > cur:
+            die("New size given (%d extents) not less than existing size (%d extents)" % (n, cur))
+        if n - cur > v["total"] - used(v):
+            die("Insufficient free space: %d extents needed, but only %d available" % (n - cur, v["total"] - used(v)))
+        if not test:
+            if n < cur and ("-r" in o or "--resizefs" in o):
+                os.system("resize2fs -f /dev/%s/%s %dM >/dev/null 2>&1" % (vg, lv, n * v["pe"]))
+            v["lvs"][lv]["ext"] = n
+            backing(vg, lv, n * v["pe"])
+            save(s)
+            if n > cur and ("-r" in o or "--resizefs" in o):
+                os.system("resize2fs -f /dev/%s/%s >/dev/null 2>&1" % (vg, lv))
+        print("  Size of logical volume %s/%s changed from %s (%d extents) to %s (%d extents).\n  Logical volume %s/%s successfully resized." % (
+            vg, lv, human(cur * v["pe"], "r", 0), cur, human(n * v["pe"], "r", 0), n, vg, lv))
+    elif cmd == "lvremove":
+        vg, lv = split(pos, o)
+        v = need(s, vg, lv)
+        if not test:
+            for l in [lv] if lv else list(v["lvs"]):
+                del v["lvs"][l]
+                link(vg, l, False)
+                os.unlink("%s/%s/%s" % (DATA, vg, l))
+                print('  Logical volume "%s" successfully removed.' % l)
+            save(s)
+    elif cmd == "lvchange":
+        vg, lv = split(pos, o)
+        need(s, vg, lv)
+    elif cmd == "pvcreate":
+        for d in pos:
+            if s["pvs"].get(d, {}).get("vg"):
+                die("Can't initialize physical volume \"%s\" of volume group \"%s\" without -ff" % (d, s["pvs"][d]["vg"]))
+            if d not in s["pvs"]:
+                die("No device found for %s." % d)
+            print('  Physical volume "%s" successfully created.' % d)
+    elif cmd == "vgcreate":
+        vg, devs = pos[0], pos[1:]
+        if vg in s["vgs"]:
+            die('A volume group called %s already exists.' % vg)
+        pe = float(UNIT[(re.sub(r"[\d.]", "", get(o, "-s", "--physicalextentsize") or "4m") or "m")[0].lower()]) * float(
+            re.sub(r"[^\d.]", "", get(o, "-s", "--physicalextentsize") or "4"))
+        for d in devs:
+            if d not in s["pvs"]:
+                die("No device found for %s." % d)
+            if s["pvs"][d]["vg"]:
+                die("Physical volume '%s' is already in volume group '%s'" % (d, s["pvs"][d]["vg"]))
+            s["pvs"][d]["vg"] = vg
+        s["vgs"][vg] = {"pe": pe, "total": int(sum(s["pvs"][d]["mb"] for d in devs) / pe) - 1, "lvs": {}}
+        save(s)
+        print('  Volume group "%s" successfully created' % vg)
+    elif cmd == "vgremove":
+        v = need(s, pos[0])
+        if v["lvs"]:
+            die('Logical volume %s/%s in use.' % (pos[0], next(iter(v["lvs"]))))
+        del s["vgs"][pos[0]]
+        for p in s["pvs"].values():
+            if p["vg"] == pos[0]:
+                p["vg"] = ""
+        save(s)
+        print('  Volume group "%s" successfully removed' % pos[0])
+    elif cmd == "pvremove":
+        print("  Labels on physical volume successfully wiped.")
+    elif cmd == "vgdisplay":
+        for n in pos or s["vgs"]:
+            v = need(s, n)
+            print("  --- Volume group ---\n  VG Name               %s\n  Cur LV                %d\n  VG Size               %s\n  PE Size               %.2f MiB\n"
+                  "  Total PE              %d\n  Alloc PE / Size       %d / %s\n  Free  PE / Size       %d / %s\n" % (
+                      n, len(v["lvs"]), human(v["total"] * v["pe"], "r", 0), v["pe"], v["total"], used(v),
+                      human(used(v) * v["pe"], "r", 0), v["total"] - used(v), human((v["total"] - used(v)) * v["pe"], "r", 0)))
+    elif cmd == "lvdisplay":
+        for n, v in s["vgs"].items():
+            for l, d in v["lvs"].items():
+                print("  --- Logical volume ---\n  LV Path                /dev/%s/%s\n  LV Name                %s\n  VG Name                %s\n"
+                      "  LV Status              available\n  LV Size                %s\n  Current LE             %d\n" % (n, l, l, n, human(d["ext"] * v["pe"], "r", 0), d["ext"]))
+    elif cmd == "pvdisplay":
+        for p, d in s["pvs"].items():
+            print("  --- Physical volume ---\n  PV Name               %s\n  VG Name               %s\n  PV Size               %s\n" % (p, d["vg"], human(d["mb"], "r", 0)))
+
+
+main()

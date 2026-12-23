@@ -1,0 +1,27 @@
+#!/bin/bash
+# Solves the whole exam with the reference solutions, then grades it. Use it once,
+# right after the build, to prove the lab works on your machine (expected 300/300).
+# Then reset. Run as greg.
+set -eu
+[ "$(id -un)" = greg ] || { echo "Run this as greg."; exit 1; }
+cd ~/ansible
+if [ -e ansible.cfg ] && [ "${1:-}" != --force ]; then
+  echo "Your ansible folder already contains work. Reset the lab first, or use: lab-selftest --force"; exit 1
+fi
+step() { printf '\n--- %s\n' "$*"; }
+step "Task 1: packages, inventory, ansible.cfg"
+sudo dnf -y -q install ansible-core ansible-navigator rhel-system-roles
+sudo cp -r /opt/lab-solutions/. ~/ansible/ && sudo chown -R greg: ~/ansible
+step "Task 5: collections"
+ansible-galaxy collection install --force -r collections-requirements.yml -p mycollection
+step "Task 6: roles"
+ansible-galaxy role install --force -r roles/requirements.yml -p roles
+step "Tasks 10, 14, 15, 16: files and vaults"
+for f in hosts.yml user_list.yml salaries.yml; do wget -q -O $f http://classroom/materials/$f; done
+echo whenyouwishuponastar > secret.txt; chmod 600 secret.txt
+ansible-vault encrypt --output locker.yml locker-plain.yml; rm locker-plain.yml
+echo insecure4sure > /tmp/old; echo bbe2de98389b > /tmp/new
+ansible-vault rekey --vault-password-file /tmp/old --new-vault-password-file /tmp/new salaries.yml
+rm -f /tmp/old /tmp/new
+step "All playbooks, then the grade (the first run downloads packages)"
+grade --run-all

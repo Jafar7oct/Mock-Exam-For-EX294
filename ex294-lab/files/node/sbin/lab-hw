@@ -1,0 +1,23 @@
+#!/bin/bash
+# Stand-ins for dmidecode, lsblk and grubby inside the lab containers.
+. /run/lab/node.env 2>/dev/null
+case "$(basename "$0")" in
+  dmidecode)
+    case "${2:-}" in
+      bios-version) echo 1.15.0-1.el9 ;; bios-vendor) echo SeaBIOS ;; bios-release-date) echo 04/01/2014 ;;
+      system-manufacturer) echo 'Red Hat' ;; system-product-name) echo KVM ;; chassis-type) echo Other ;;
+      '') printf 'BIOS Information\n\tVendor: SeaBIOS\n\tVersion: 1.15.0-1.el9\n\tRelease Date: 04/01/2014\n' ;;
+      *) echo 'Not Specified' ;;
+    esac ;;
+  lsblk)
+    echo 'NAME              MAJ:MIN RM  SIZE RO TYPE MOUNTPOINTS'
+    printf 'vda               252:0    0 %4sG  0 disk \n└─vda1            252:1    0 %4sG  0 part /\n' "$VDA_GB" "$VDA_GB"
+    if [ "${VDB_GB:-0}" -gt 0 ]; then
+      printf 'vdb               252:16   0 %4sG  0 disk \n' "$VDB_GB"
+      lvs --noheadings --separator ' ' -o vg_name,lv_name,lv_size 2>/dev/null | while read -r v l s; do
+        printf '└─%-15s 253:0    0 %5s  0 lvm  \n' "$v-$l" "${s#<}"; done
+    fi ;;
+  grubby)
+    case "$*" in *--info*) printf 'index=0\nkernel="/boot/vmlinuz-5.14.0"\nargs="ro crashkernel=1G-4G:192M"\nroot="/dev/vda1"\n' ;; esac ;;
+esac
+exit 0

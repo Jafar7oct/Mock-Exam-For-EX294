@@ -1,0 +1,7 @@
+172.25.250.254 control.lab.example.com control
+172.25.250.253 content.lab.example.com content classroom.lab.example.com classroom materials.lab.example.com materials
+172.25.250.9 node1.lab.example.com node1
+172.25.250.10 node2.lab.example.com node2
+172.25.250.11 node3.lab.example.com node3
+172.25.250.12 node4.lab.example.com node4
+172.25.250.13 node5.lab.example.com node5

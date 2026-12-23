@@ -1,0 +1,23 @@
+---
+- name: php and mariadb
+  hosts: dev,test,prod
+  tasks:
+    - name: Install the packages
+      ansible.builtin.dnf:
+        name:
+          - php
+          - mariadb
+        state: present
+
+- name: Development tools and updates
+  hosts: dev
+  tasks:
+    - name: Install the package group
+      ansible.builtin.dnf:
+        name: "@RPM Development Tools"
+        state: present
+
+    - name: Update everything
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest

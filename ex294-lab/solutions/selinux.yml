@@ -1,0 +1,24 @@
+---
+- name: SELinux enforcing
+  hosts: all
+  vars:
+    selinux_policy: targeted
+    selinux_state: enforcing
+  tasks:
+    - name: Apply the role, reboot if it asks for that
+      block:
+        - name: Include the selinux role
+          ansible.builtin.include_role:
+            name: rhel-system-roles.selinux
+      rescue:
+        - name: Stop on any other error
+          ansible.builtin.fail:
+            msg: role failed
+          when: not selinux_reboot_required | default(false)
+
+        - name: Restart the node
+          ansible.builtin.reboot:
+
+        - name: Apply the role again
+          ansible.builtin.include_role:
+            name: rhel-system-roles.selinux

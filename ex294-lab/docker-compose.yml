@@ -1,0 +1,72 @@
+name: ex294
+
+# Lab network from the exam sheet. If Docker says "Pool overlaps", see README.
+x-node: &node
+  image: ex294-node
+  build: { context: ., target: node }
+  privileged: true          # systemd, firewalld and the simulated disks need it
+  cgroup: private
+  restart: always           # lets "reboot" from Ansible bring the node back
+  stop_grace_period: 15s
+  tmpfs: ["/run:exec,mode=755", "/tmp:exec,mode=1777"]
+
+services:
+  content:                  # also classroom + materials
+    image: nginx:stable-alpine
+    hostname: content.lab.example.com
+    restart: unless-stopped
+    environment:
+      ROCKY_MIRROR: ${ROCKY_MIRROR:-https://dl.rockylinux.org/pub/rocky/9}
+    volumes:
+      - ./files/content/www:/srv/www:ro
+      - ./files/content/templates:/etc/nginx/templates:ro
+      - rpm-cache:/var/cache/rpm
+    networks: { lab: { ipv4_address: 172.25.250.253 } }
+
+  control:
+    image: ex294-control
+    build: { context: ., target: control }
+    hostname: control.lab.example.com
+    init: true
+    restart: unless-stopped
+    environment: { TZ: "${LAB_TZ:-Asia/Amman}" }
+    ports: ["127.0.0.1:2222:22"]
+    volumes: ["greg-home:/home/greg"]
+    depends_on: [content]
+    networks: { lab: { ipv4_address: 172.25.250.254 } }
+
+  node1:
+    <<: *node
+    image: ex294-node-dev
+    build: { context: ., target: node-dev }
+    hostname: node1.lab.example.com
+    environment: { LAB_VDA_GB: 20, LAB_VDB_GB: 0 }
+    networks: { lab: { ipv4_address: 172.25.250.9 } }
+  node2:
+    <<: *node
+    hostname: node2.lab.example.com
+    environment: { LAB_VDA_GB: 10, LAB_VDB_GB: 2 }
+    networks: { lab: { ipv4_address: 172.25.250.10 } }
+  node3:
+    <<: *node
+    hostname: node3.lab.example.com
+    environment: { LAB_VDA_GB: 10, LAB_VDB_GB: 1 }
+    networks: { lab: { ipv4_address: 172.25.250.11 } }
+  node4:
+    <<: *node
+    hostname: node4.lab.example.com
+    environment: { LAB_VDA_GB: 10, LAB_VDB_GB: 2 }
+    networks: { lab: { ipv4_address: 172.25.250.12 } }
+  node5:
+    <<: *node
+    hostname: node5.lab.example.com
+    environment: { LAB_VDA_GB: 10, LAB_VDB_GB: 2 }
+    networks: { lab: { ipv4_address: 172.25.250.13 } }
+
+networks:
+  lab:
+    ipam: { config: [{ subnet: 172.25.250.0/24 }] }
+
+volumes:
+  greg-home:
+  rpm-cache:

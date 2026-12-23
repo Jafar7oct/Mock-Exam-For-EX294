@@ -1,0 +1,13 @@
+#!/bin/bash
+# exam: read the paper and keep the time.
+P=/usr/local/lib/lab/EXAM.md; T=$HOME/.exam-start
+case "${1:-}" in
+  "") less -R "$P" ;;
+  start) date +%s > "$T"; echo "Started at $(date +%H:%M). You have 4 hours. Good luck!" ;;
+  time)
+    [ -f "$T" ] || { echo "No exam is running. Type: exam start"; exit 1; }
+    left=$(( $(cat "$T") + 14400 - $(date +%s) ))
+    if [ $left -gt 0 ]; then printf 'Time left: %dh %02dm\n' $((left/3600)) $((left%3600/60)); else echo "Time is up. Type: grade"; fi ;;
+  [0-9]|1[0-7]) awk -v n="$1." '/^## /{p=($2==n)} p' "$P" ;;
+  *) printf 'exam          read the whole paper\nexam 9        read task 9\nexam start    start the 4-hour clock\nexam time     show the time left\n' ;;
+esac

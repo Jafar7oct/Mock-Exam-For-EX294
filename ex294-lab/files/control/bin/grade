@@ -1,0 +1,422 @@
+#!/usr/bin/python3
+"""grade - score your EX294 practice exam.
+
+  grade                 grade every task
+  grade 7 12            grade only tasks 7 and 12
+  grade --run-all       run all your playbooks in order first, then grade
+  grade --history       show earlier scores
+"""
+import argparse, concurrent.futures as cf, datetime, hashlib, json, os, re, subprocess, sys, tempfile, time, urllib.request
+
+A = "/home/greg/ansible"
+LIB = "/usr/local/lib/lab"
+OUT = "/home/greg/grades"
+IP = {"node1": "172.25.250.9", "node2": "172.25.250.10", "node3": "172.25.250.11", "node4": "172.25.250.12", "node5": "172.25.250.13"}
+NODES, DEV, TEST, PROD, BAL = list(IP), ["node1"], ["node2"], ["node3", "node4"], ["node5"]
+PASS_MARK = 210
+ORDER = ["yum_repo", "packages", "selinux", "apache", "roles", "lv", "hosts", "issue", "webcontent", "hwreport", "users", "cron"]
+TTY = sys.stdout.isatty()
+c = lambda code, s: "\033[%sm%s\033[0m" % (code, s) if TTY else s
+TASKS = []
+
+
+def run(cmd, t=120, **k):
+    env = dict(os.environ, LANG="C.UTF-8", ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0")
+    env.pop("ANSIBLE_CONFIG", None)
+    try:
+        p = subprocess.run(cmd, cwd=A if os.path.isdir(A) else "/", stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=t, env=env, **k)
+        return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
+    except FileNotFoundError:
+        return 127, "", "command not found: " + cmd[0]
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
+
+
+def text(p):
+    try:
+        return open(os.path.join(A, p), errors="replace").read()
+    except OSError:
+        return None
+
+
+def code(p):
+    """File text without comment lines, so commented-out work does not count."""
+    t = text(p)
+    return None if t is None else "\n".join(l for l in t.splitlines() if not l.lstrip().startswith("#"))
+
+
+def http(url):
+    for i in range(2):
+        try:
+            return urllib.request.urlopen(url, timeout=6).read().decode(errors="replace")
+        except Exception as e:
+            err = getattr(e, "code", None)
+            body = "HTTP %s" % err if err else ""
+        time.sleep(1)
+    return body
+
+
+_P = {}
+
+
+def probe_one(n):
+    cmd = ["ssh", "-i", LIB + "/id_grader", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "IdentitiesOnly=yes",
+           "greg@" + IP[n], "sudo", "-n", "python3", "-", "dev" if n in DEV else "x"]
+    rc, out, err = run(cmd, 330, stdin=open(LIB + "/probe.py"))
+    if "@@JSON@@" in out:
+        return json.loads(out.split("@@JSON@@", 1)[1])
+    return {"_error": (err or out).strip().splitlines()[-1:] or ["no answer"]}
+
+
+class Task:
+    def __init__(self, num, title, points, fn):
+        self.num, self.title, self.points, self.fn, self.checks = num, title, points, fn, []
+
+    def check(self, weight, desc, ok, hint=""):
+        self.checks.append((weight, desc, bool(ok), hint))
+        return bool(ok)
+
+    def each(self, weight, desc, nodes, fn, hint=""):
+        """One check spread over several nodes; full marks only if all are right."""
+        bad = []
+        for n in nodes:
+            try:
+                ok = "_error" not in P(n) and fn(P(n), n)
+            except Exception:
+                ok = False
+            if not ok:
+                bad.append(n)
+        self.check(weight, desc, not bad, ("wrong on %s. " % ", ".join(bad)) + hint)
+
+    def score(self):
+        tot = sum(w for w, *_ in self.checks) or 1
+        return round(self.points * sum(w for w, _, ok, _ in self.checks if ok) / tot)
+
+
+def P(n):
+    return _P[n]
+
+
+def task(num, title, points):
+    def deco(fn):
+        TASKS.append(Task(num, title, points, fn))
+        return fn
+    return deco
+
+
+def playbook(t, name, *must):
+    src = code(name)
+    t.check(1, "%s exists" % name, src is not None, "expected at %s/%s" % (A, name))
+    return src or ""
+
+
+# ------------------------------------------------------------------ the tasks
+@task(1, "Install and configure Ansible", 20)
+def t1(t):
+    t.check(2, "ansible-core and ansible-navigator are installed", run(["rpm", "-q", "ansible-core", "ansible-navigator"])[0] == 0, "sudo dnf install ...")
+    rc, out, err = run(["ansible-config", "dump", "--format", "json"])
+    try:
+        cfg = {x["name"]: x.get("value") for x in json.loads(out) if "name" in x}
+    except ValueError:
+        cfg = {}
+    if text("ansible.cfg") is None:
+        cfg = {}
+    aslist = lambda v: [os.path.normpath(x) for x in (v if isinstance(v, list) else str(v or "").split(":"))]
+    t.check(1, "ansible.cfg exists", text("ansible.cfg") is not None, A + "/ansible.cfg")
+    t.check(2, "ansible.cfg: inventory path", A + "/inventory" in aslist(cfg.get("DEFAULT_HOST_LIST")), "inventory = %s/inventory" % A)
+    t.check(2, "ansible.cfg: roles path", A + "/roles" in aslist(cfg.get("DEFAULT_ROLES_PATH")), "roles_path must include %s/roles" % A)
+    t.check(2, "ansible.cfg: collections path", A + "/mycollection" in aslist(cfg.get("COLLECTIONS_PATHS") or cfg.get("COLLECTIONS_PATH")), "collections_path must include %s/mycollection" % A)
+    rc, out, err = run(["ansible-inventory", "-i", A + "/inventory", "--list"])
+    try:
+        inv = json.loads(out)
+    except ValueError:
+        inv = {}
+    hosts = lambda g: sorted(inv.get(g, {}).get("hosts", []))
+    for g, want in (("dev", DEV), ("test", TEST), ("prod", PROD), ("balancers", BAL)):
+        t.check(1, "inventory: %s = %s" % (g, ", ".join(want)), hosts(g) == want, "found: %s" % (hosts(g) or "nothing"))
+    t.check(2, "inventory: prod is a child of webservers", "prod" in inv.get("webservers", {}).get("children", []), "use [webservers:children]")
+    rc, out, err = run(["ansible", "all", "-m", "ping"])
+    t.check(3, "ansible all -m ping reaches 5 nodes", rc == 0 and out.count('"pong"') == 5, "run it in %s and read the error" % A)
+
+
+@task(2, "Create yum repositories", 20)
+def t2(t):
+    playbook(t, "yum_repo.yml")
+    base = "http://(content|classroom)(\\.lab\\.example\\.com)?/rhel9.0/x86_64/dvd/"
+    yes = ("1", "yes", "true", "on")
+    for rid, desc, path in (("EX294_BASE", "EX294 base software", "BaseOS"), ("EX294_STREAM", "EX294 stream software", "AppStream")):
+        g = lambda f: (lambda p, n: f(p["repos"][rid]))
+        t.each(2, "%s: repository with the right URL" % rid, NODES, g(lambda r: re.fullmatch(base + path + "/?", r.get("baseurl", ""))))
+        t.each(1, "%s: description" % rid, NODES, g(lambda r: r.get("name") == desc), 'must read "%s"' % desc)
+        t.each(1, "%s: GPG check and key" % rid, NODES, g(lambda r: r.get("gpgcheck", "").lower() in yes and re.fullmatch(base + "RPM-GPG-KEY-redhat-release", r.get("gpgkey", ""))))
+        t.each(1, "%s: enabled" % rid, NODES, g(lambda r: r.get("enabled", "1").lower() in yes))
+
+
+@task(3, "Install packages", 15)
+def t3(t):
+    src = playbook(t, "packages.yml")
+    t.each(3, "php and mariadb on dev, test, prod", DEV + TEST + PROD, lambda p, n: p["pkgs"]["php"] and p["pkgs"]["mariadb"])
+    t.each(1, "mariadb is not on balancers", BAL, lambda p, n: src and not p["pkgs"]["mariadb"], "the task does not include this group")
+    t.each(3, "RPM Development Tools group on dev", DEV, lambda p, n: p["pkgs"]["rpm-build"] and p["pkgs"]["redhat-rpm-config"], 'name: "@RPM Development Tools"')
+    t.check(2, "playbook updates all packages", re.search(r"name:\s*(\n\s*-\s*)?[\"']?\*", src) and "latest" in src, "name: '*' with state: latest")
+    t.each(1, "no updates left on dev", DEV, lambda p, n: p["check_update"] == 0)
+
+
+@task(4, "Use the selinux system role", 15)
+def t4(t):
+    src = playbook(t, "selinux.yml")
+    t.check(2, "playbook uses a system role", re.search(r"(rhel-system-roles|linux-system-roles|redhat\.rhel_system_roles|fedora\.linux_system_roles)\.selinux", src), "rhel-system-roles.selinux")
+    cfg = lambda k, v: (lambda p, n: src and re.search(r"^%s=%s\s*$" % (k, v), p["selinux_cfg"], re.M))
+    t.each(2, "SELINUX=enforcing in the config file", NODES, cfg("SELINUX", "enforcing"))
+    t.each(1, "SELINUXTYPE=targeted", NODES, cfg("SELINUXTYPE", "targeted"))
+    t.each(2, "running mode is Enforcing", NODES, lambda p, n: p["getenforce"] == "Enforcing")
+    if "selinux_state" not in src or "enforcing" not in src:
+        t.check(2, "selinux_state: enforcing is set in the playbook", False, "")
+
+
+@task(5, "Install collections", 10)
+def t5(t):
+    for ns, name, ver in (("redhat", "insights", "1.0.7"), ("community", "general", "5.5.0"), ("redhat", "rhel_system_roles", "1.19.3")):
+        try:
+            got = json.loads(text("mycollection/ansible_collections/%s/%s/MANIFEST.json" % (ns, name)))["collection_info"]["version"]
+        except (TypeError, ValueError, KeyError):
+            got = None
+        t.check(1, "%s.%s %s in mycollection" % (ns, name, ver), got == ver, "found: %s" % got)
+
+
+@task(6, "Install roles with ansible-galaxy", 15)
+def t6(t):
+    req = code("roles/requirements.yml") or ""
+    t.check(1, "roles/requirements.yml lists both URLs", "haproxy.tar" in req and "phpinfo.tar" in req, A + "/roles/requirements.yml")
+    for r in ("balancer", "phpinfo"):
+        t.check(2, "role %s is installed" % r, text("roles/%s/tasks/main.yml" % r) is not None and text("roles/%s/meta/.galaxy_install_info" % r) is not None, "ansible-galaxy role install -r ...")
+
+
+@task(7, "Create and use the apache role", 25)
+def t7(t):
+    src = playbook(t, "apache.yml")
+    t.check(1, "playbook uses the apache role on webservers", "apache" in src and "webservers" in src)
+    t.check(1, "role has tasks/main.yml and templates/index.html.j2", text("roles/apache/tasks/main.yml") is not None and text("roles/apache/templates/index.html.j2") is not None)
+    up = lambda s: (lambda p, n: p["svc"][s] == ["active", "enabled"])
+    t.each(2, "httpd is running and enabled", PROD, up("httpd"))
+    t.each(2, "firewalld is running and enabled", PROD, up("firewalld"))
+    web = lambda l: "http" in l or "80/tcp" in l
+    t.each(1, "firewall allows http now", PROD, lambda p, n: web(p["fw_run"]), "immediate: true")
+    t.each(2, "firewall allows http after a reboot", PROD, lambda p, n: web(p["fw_perm"]), "permanent: true")
+    for n in PROD:
+        want = "Welcome to %s.lab.example.com on %s" % (n, IP[n])
+        t.check(2, "http://%s says: %s" % (n, want), http("http://" + IP[n] + "/").strip() == want, "check your template and http://%s" % n)
+
+
+@task(8, "Use the Galaxy roles", 25)
+def t8(t):
+    src = playbook(t, "roles.yml")
+    t.check(1, "playbook uses balancer and phpinfo", "balancer" in src and "phpinfo" in src and "balancers" in src and "webservers" in src)
+    t.each(2, "haproxy is running and enabled on node5", BAL, lambda p, n: p["svc"]["haproxy"] == ["active", "enabled"])
+    seen = " ".join(http("http://%s/" % IP["node5"]) for _ in range(4))
+    for n in PROD:
+        t.check(2, "balancer passes requests to %s" % n, "Welcome to %s.lab.example.com on %s" % (n, IP[n]) in seen, "curl http://172.25.250.13 a few times")
+    for n in PROD:
+        b = http("http://%s/hello.php" % IP[n])
+        t.check(2, "http://%s/hello.php shows the PHP page" % n, "Hello PHP World from %s.lab.example.com" % n in b and "PHP Version" in b, "got: %r" % b[:60])
+
+
+@task(9, "Create a logical volume", 25)
+def t9(t):
+    src = playbook(t, "lv.yml")
+    size = lambda want: (lambda p, n: want <= p["lv"][0] < want + p["lv"][1])
+    t.each(3, "data is 1500 MiB on node2, node4, node5", ["node2", "node4", "node5"], size(1500))
+    t.each(3, "data falls back to 800 MiB on node3", ["node3"], size(800), "use block / rescue")
+    t.each(2, "data has an ext4 filesystem", ["node2", "node3", "node4", "node5"], lambda p, n: p["lvfs"] == "ext4")
+    t.each(1, "data is not mounted", ["node2", "node3", "node4", "node5"], lambda p, n: p["lv"] and not p["lvmount"])
+    t.check(1, "error message for the size", re.search(r"could not create logical volume of that size", src, re.I), "exact text matters")
+    t.check(1, "error message for the missing volume group", re.search(r"volume group does not exist", src, re.I), "exact text matters")
+    rc, out, err = run(["ansible-playbook", "lv.yml"], 300) if src else (1, "", "")
+    recap = re.search(r"^node1\s*:.*failed=0", out, re.M)
+    t.check(2, "second run: no failures, node1 prints the VG message", rc == 0 and recap and re.search(r"ok: \[node1\] => \{[^}]*volume group does not exist", out, re.I), "run lv.yml again and read node1")
+
+
+@task(10, "Generate a hosts file", 15)
+def t10(t):
+    t.check(1, "hosts.j2 and hosts.yml are in place", text("hosts.j2") is not None and text("hosts.yml") is not None)
+    try:
+        orig = urllib.request.urlopen("http://classroom/materials/hosts.yml", timeout=6).read()
+        same = hashlib.sha256(orig).digest() == hashlib.sha256((text("hosts.yml") or "").encode()).digest()
+    except Exception:
+        same = False
+    t.check(1, "hosts.yml is unchanged", same, "the task says not to edit it")
+    lines = lambda p: [l.split() for l in (p["myhosts"] or "").splitlines() if l.strip() and not l.startswith("#")]
+    t.each(2, "/etc/myhosts on dev has both localhost lines", DEV, lambda p, n: {"127.0.0.1", "::1"} <= {l[0] for l in lines(p)})
+    t.each(4, "/etc/myhosts on dev has all 5 nodes", DEV, lambda p, n: all([IP[x], x + ".lab.example.com", x] in lines(p) for x in NODES), "format: IP FQDN shortname")
+    t.each(1, "/etc/myhosts is on dev only", NODES, lambda p, n: (p["myhosts"] is not None) == (n in DEV))
+
+
+@task(11, "Modify file content", 15)
+def t11(t):
+    playbook(t, "issue.yml")
+    for g, nodes, want in (("dev", DEV, "Development"), ("test", TEST, "Test"), ("prod", PROD, "Production")):
+        t.each(2, "/etc/issue on %s is '%s'" % (g, want), nodes, lambda p, n: (p["issue"] or "").rstrip("\n") == want)
+
+
+@task(12, "Create a web content directory", 20)
+def t12(t):
+    playbook(t, "webcontent.yml")
+    t.each(2, "/webdev belongs to group webdev", DEV, lambda p, n: p["webdev"]["dir"] and p["webdev"]["group"] == "webdev")
+    t.each(3, "/webdev mode is 2775", DEV, lambda p, n: p["webdev"]["mode"] == "2775", "mode: '2775', quoted")
+    t.each(2, "/var/www/html/webdev links to /webdev", DEV, lambda p, n: p["weblink"] == "/webdev")
+    t.each(1, "index.html reads 'Development'", DEV, lambda p, n: p["webindex"].strip() == "Development")
+    t.check(2, "http://node1/webdev/ shows 'Development'", http("http://%s/webdev/" % IP["node1"]).strip() == "Development")
+    t.each(2, "SELinux type lets httpd read it", DEV, lambda p, n: re.search(r":(httpd_sys_content_t|httpd_sys_rw_content_t|public_content_t):", p["weblabel"] or ""), "setype: httpd_sys_content_t. On the real node you would get 403 Forbidden")
+
+
+@task(13, "Generate a hardware report", 20)
+def t13(t):
+    playbook(t, "hwreport.yml")
+    val = lambda p, k: re.findall(r"^%s=(.*)$" % k, p["hw"], re.M)
+    size = lambda s, gb: re.fullmatch(r"%d(\.0+)? ?G(i?B)?" % gb, s.strip()) if gb else s.strip() == "NONE"
+    t.each(2, "HOST is the inventory name", NODES, lambda p, n: val(p, "HOST") == [n])
+    t.each(2, "MEMORY is the total in MB", NODES, lambda p, n: abs(int(val(p, "MEMORY")[0]) - p["mem"]) <= 2)
+    t.each(2, "BIOS is the version", NODES, lambda p, n: val(p, "BIOS") == ["1.15.0-1.el9"])
+    t.each(2, "DISK_SIZE_VDA", NODES, lambda p, n: len(val(p, "DISK_SIZE_VDA")) == 1 and size(val(p, "DISK_SIZE_VDA")[0], p["vda"]))
+    t.each(3, "DISK_SIZE_VDB, or NONE without that disk", NODES, lambda p, n: len(val(p, "DISK_SIZE_VDB")) == 1 and size(val(p, "DISK_SIZE_VDB")[0], p["vdb"]))
+
+
+def vault(path, pw):
+    with tempfile.NamedTemporaryFile("w", suffix=".pw") as f:
+        f.write(pw + "\n")
+        f.flush()
+        # a neutral config, so vault_password_file in ansible.cfg cannot help
+        env = dict(os.environ, ANSIBLE_CONFIG=LIB + "/neutral.cfg", LANG="C.UTF-8")
+        try:
+            p = subprocess.run(["ansible-vault", "view", "--vault-password-file", f.name, path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd="/", timeout=60)
+            return p.stdout.decode() if p.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+
+@task(14, "Create a password vault", 15)
+def t14(t):
+    t.check(2, "secret.txt holds the vault password", (text("secret.txt") or "").strip() == "whenyouwishuponastar")
+    t.check(1, "locker.yml is encrypted", (text("locker.yml") or "").startswith("$ANSIBLE_VAULT"))
+    plain = vault(A + "/locker.yml", "whenyouwishuponastar") or ""
+    t.check(2, "locker.yml opens with that password", plain)
+    for k, v in (("pw_developer", "Imadev"), ("pw_manager", "Imamgr")):
+        t.check(1, "%s is correct" % k, re.search(r"^%s:\s*[\"']?%s[\"']?\s*$" % (k, v), plain, re.M))
+
+
+@task(15, "Create user accounts", 20)
+def t15(t):
+    src = playbook(t, "users.yml")
+    t.check(1, "playbook reads the vault and the user list", "locker.yml" in src and "user_list.yml" in src)
+    dev, mgr = DEV + TEST, PROD
+    t.each(2, "bob and fred exist on dev and test, sally does not", dev, lambda p, n: sorted(p["users"]) == ["bob", "fred"])
+    t.each(2, "sally exists on prod, bob and fred do not", mgr, lambda p, n: sorted(p["users"]) == ["sally"])
+    allu = lambda f: (lambda p, n: p["users"] and all(f(u) for u in p["users"].values()))
+    t.each(2, "developers are in group devops", dev, allu(lambda u: "devops" in u["groups"]))
+    t.each(2, "managers are in group opsmgr", mgr, allu(lambda u: "opsmgr" in u["groups"]))
+    t.each(2, "passwords are correct", dev + mgr, allu(lambda u: u["pw"]), "use the vault variables with password_hash('sha512')")
+    t.each(1, "passwords use SHA512", dev + mgr, allu(lambda u: u["sha512"]))
+    t.each(2, "passwords expire after 30 days", dev + mgr, allu(lambda u: u["max"] == "30"), "password_expire_max: 30")
+    t.each(1, "no accounts on balancers", BAL, lambda p, n: src and not p["users"])
+
+
+@task(16, "Rekey a vault", 10)
+def t16(t):
+    f = A + "/salaries.yml"
+    t.check(1, "salaries.yml is still encrypted", (text("salaries.yml") or "").startswith("$ANSIBLE_VAULT"))
+    t.check(3, "it opens with the new password", vault(f, "bbe2de98389b"), "ansible-vault rekey --ask-vault-pass salaries.yml")
+
+
+@task(17, "Configure a cron job", 15)
+def t17(t):
+    playbook(t, "cron.yml")
+    jobs = lambda p: [l for l in p["cron"].splitlines() if l.strip() and not l.startswith("#")]
+    t.each(2, "natasha has a job that runs every 2 minutes", DEV, lambda p, n: any(re.match(r"^\*/2\s+\*\s+\*\s+\*\s+\*\s", l) for l in jobs(p)), 'minute: "*/2"')
+    t.each(2, 'the job is: logger "EX294 in progress"', DEV, lambda p, n: any(re.search(r"""\slogger\s+["']EX294 in progress["']\s*$""", l) for l in jobs(p)))
+
+
+# ----------------------------------------------------------------------- main
+def run_all():
+    os.makedirs(OUT, exist_ok=True)
+    log = OUT + "/run-all.log"
+    print("Running your playbooks in exam order. Full output: %s\n" % log)
+    with open(log, "w") as f:
+        for name in ORDER:
+            if text(name + ".yml") is None:
+                print("  %-16s %s" % (name + ".yml", c("33", "missing")))
+                continue
+            sys.stdout.write("  %-16s " % (name + ".yml"))
+            sys.stdout.flush()
+            t0 = time.time()
+            rc, out, err = run(["ansible-playbook", name + ".yml"], 2400)
+            f.write("##### %s.yml rc=%s\n%s\n%s\n" % (name, rc, out, err))
+            f.flush()
+            print("%s  (%ds)" % (c("32", "ok") if rc == 0 else c("31", "FAILED rc=%s" % rc), time.time() - t0))
+    print()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("tasks", nargs="*", type=int, metavar="N")
+    ap.add_argument("--run-all", action="store_true", help="run every playbook, then grade")
+    ap.add_argument("--history", action="store_true", help="list earlier full scores")
+    a = ap.parse_args()
+    if os.getuid() == 0:
+        sys.exit("Run grade as greg, not as root.")
+    if a.history:
+        try:
+            print(open(OUT + "/history.txt").read(), end="")
+        except OSError:
+            print("No full grade yet.")
+        return
+    todo = [t for t in TASKS if not a.tasks or t.num in a.tasks]
+    if not todo:
+        sys.exit("Tasks are numbered 1 to %d." % len(TASKS))
+    if a.run_all:
+        if not os.path.exists("/usr/bin/ansible-playbook"):
+            sys.exit("ansible-core is not installed. Do task 1 first (needed again if the control container was recreated).")
+        run_all()
+    print("Collecting the state of the nodes ...")
+    with cf.ThreadPoolExecutor(5) as ex:
+        for n, r in zip(NODES, ex.map(probe_one, NODES)):
+            _P[n] = r
+            if "_error" in r:
+                print(c("31", "  cannot read %s: %s" % (n, r["_error"][0])))
+    lines = []
+
+    def say(s=""):
+        print(s)
+        lines.append(re.sub("\033\\[[0-9]*m", "", s))
+    for t in todo:
+        try:
+            t.fn(t)
+        except Exception as e:
+            t.check(1, "the grader hit an error in this task", False, repr(e))
+        s = t.score()
+        say("\n" + c("1", "Task %2d  %-38s %3d / %d" % (t.num, t.title, s, t.points)))
+        for _, desc, ok, hint in t.checks:
+            say("  %s %s" % (c("32", "PASS") if ok else c("31", "FAIL"), desc))
+            if not ok and hint:
+                say("       " + c("33", hint))
+    got, tot = sum(t.score() for t in todo), sum(t.points for t in todo)
+    say("\n" + "=" * 60)
+    if a.tasks:
+        say("Score for these tasks: %d / %d" % (got, tot))
+    else:
+        ok = got >= PASS_MARK
+        say("TOTAL: %d / %d   (pass mark %d)   %s" % (got, tot, PASS_MARK, c("42;30", " PASS ") if ok else c("41;37", " NOT YET ")))
+        weak = [str(t.num) for t in todo if t.score() < t.points]
+        if weak:
+            say("Tasks to fix: " + ", ".join(weak))
+        os.makedirs(OUT, exist_ok=True)
+        now = datetime.datetime.now()
+        with open(OUT + "/history.txt", "a") as f:
+            f.write("%s  %3d / %d  %s\n" % (now.strftime("%Y-%m-%d %H:%M"), got, tot, "PASS" if ok else "not yet"))
+        rep = OUT + now.strftime("/report-%Y%m%d-%H%M%S.txt")
+        with open(rep, "w") as f:
+            f.write("\n".join(lines).lstrip() + "\n")
+        print("Report saved: " + rep)
+
+
+assert sum(t.points for t in TASKS) == 300, sum(t.points for t in TASKS)
+main()

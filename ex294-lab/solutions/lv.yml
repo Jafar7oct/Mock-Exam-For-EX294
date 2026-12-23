@@ -1,0 +1,32 @@
+---
+- name: Create the logical volume
+  hosts: all
+  tasks:
+    - name: No volume group
+      ansible.builtin.debug:
+        msg: Volume group does not exist
+      when: ansible_facts['lvm']['vgs']['research'] is not defined
+
+    - name: Volume group exists
+      when: ansible_facts['lvm']['vgs']['research'] is defined
+      block:
+        - name: Create data with 1500 MiB
+          community.general.lvol:
+            vg: research
+            lv: data
+            size: 1500m
+      rescue:
+        - name: Size not possible
+          ansible.builtin.debug:
+            msg: Could not create logical volume of that size
+
+        - name: Create data with 800 MiB
+          community.general.lvol:
+            vg: research
+            lv: data
+            size: 800m
+      always:
+        - name: Format with ext4
+          community.general.filesystem:
+            fstype: ext4
+            dev: /dev/research/data

@@ -1,0 +1,20 @@
+---
+- name: Hardware report
+  hosts: all
+  tasks:
+    - name: Download the empty report
+      ansible.builtin.get_url:
+        url: http://classroom/materials/hwreport.empty
+        dest: /root/hwreport.txt
+
+    - name: Fill in the values
+      ansible.builtin.lineinfile:
+        path: /root/hwreport.txt
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+      loop:
+        - { key: HOST, value: "{{ inventory_hostname }}" }
+        - { key: MEMORY, value: "{{ ansible_facts['memtotal_mb'] | default('NONE') }}" }
+        - { key: BIOS, value: "{{ ansible_facts['bios_version'] | default('NONE') }}" }
+        - { key: DISK_SIZE_VDA, value: "{{ ansible_facts['devices']['vda']['size'] | default('NONE') }}" }
+        - { key: DISK_SIZE_VDB, value: "{{ ansible_facts['devices']['vdb']['size'] | default('NONE') }}" }

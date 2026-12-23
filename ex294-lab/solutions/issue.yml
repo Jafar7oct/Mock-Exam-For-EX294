@@ -1,0 +1,21 @@
+---
+- name: Set /etc/issue
+  hosts: all
+  tasks:
+    - name: dev
+      ansible.builtin.copy:
+        content: "Development\n"
+        dest: /etc/issue
+      when: inventory_hostname in groups['dev']
+
+    - name: test
+      ansible.builtin.copy:
+        content: "Test\n"
+        dest: /etc/issue
+      when: inventory_hostname in groups['test']
+
+    - name: prod
+      ansible.builtin.copy:
+        content: "Production\n"
+        dest: /etc/issue
+      when: inventory_hostname in groups['prod']

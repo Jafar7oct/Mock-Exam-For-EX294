@@ -1,0 +1,11 @@
+---
+# webservers first: the balancer template needs their facts.
+- name: PHP info page
+  hosts: webservers
+  roles:
+    - phpinfo
+
+- name: Load balancer
+  hosts: balancers
+  roles:
+    - balancer
